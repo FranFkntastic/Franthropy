@@ -16,6 +16,7 @@ public sealed record CharacterSwitchGameState
             LoggedIn = client.IsLoggedIn && p != null,
             Name = p?.Name.TextValue ?? "",
             HomeWorld = p?.HomeWorld.ValueNullable?.Name.ToString() ?? "",
+            CurrentWorld = p?.CurrentWorld.ValueNullable?.Name.ToString() ?? "",
             HomeDataCenterId = p?.HomeWorld.ValueNullable?.DataCenter.RowId,
             CurrentDataCenterId = p?.CurrentWorld.ValueNullable?.DataCenter.RowId,
             IsConditionSet = flag => conditions[flag],
@@ -43,6 +44,10 @@ public sealed record CharacterSwitchGameState
     public bool LoggedIn { get; init; }
     public string Name { get; init; } = string.Empty;
     public string HomeWorld { get; init; } = string.Empty;
+
+    /// <summary>The world the local player is on, or empty when unknown or not sampled.</summary>
+    public string CurrentWorld { get; init; } = string.Empty;
+
     public uint? CurrentDataCenterId { get; init; }
     public uint? HomeDataCenterId { get; init; }
     public required Func<ConditionFlag, bool> IsConditionSet { get; init; }
