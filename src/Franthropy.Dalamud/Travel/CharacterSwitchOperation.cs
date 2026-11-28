@@ -3,8 +3,18 @@ using Franthropy.Dalamud.Automation;
 namespace Franthropy.Dalamud.Travel;
 
 /// <summary>Framework-thread operation. Resume a journaled attempt in observation-only mode.</summary>
+/// <remarks>
+/// With a distinct <see cref="LifestreamLoginRequest.DestinationWorld"/>, the switch asks Lifestream to travel there
+/// before logging in and succeeds with <c>IdentityObserved</c> once the exact character is seen on that world. The
+/// exact character seen on any other world succeeds with <see cref="IdentityObservedOffDestinationCode"/>: the caller
+/// still owes a world visit, which must wait for Lifestream to be idle (Lifestream may itself still be correcting the
+/// world after a data-center arrival). Requests without a destination behave exactly as before.
+/// </remarks>
 public sealed class CharacterSwitchOperation
 {
+    /// <summary>Success code when the exact character logged in, but not on the requested destination world.</summary>
+    public const string IdentityObservedOffDestinationCode = "IdentityObservedOffDestination";
+
     private readonly Func<LifestreamLoginRequest, LifestreamLoginSubmissionResult> dispatch;
     private readonly LifestreamLoginRequest target;
     private readonly DateTimeOffset deadline;
@@ -80,11 +90,21 @@ public sealed class CharacterSwitchOperation
             "CharacterSwitchDeadline", $"Character switch deadline {deadline:O} expired. {result.Message}" +
             (lastRefusal is null || lastRefusal == result.Message ? "" : $" Last refusal: {lastRefusal}") +
             $" Observed {observed.Name}@{observed.HomeWorld}.");
-        if (!LifestreamLoginRequest.TryCreate(target.CharacterName, target.HomeWorld, out var request, out var error))
+        if (!LifestreamLoginRequest.TryCreate(target.CharacterName, target.HomeWorld, target.DestinationWorld, out var request, out var error))
             return result = new(OperationStatus.Failed, "InvalidIdentity", error);
         if (observed.LoggedIn && string.Equals(observed.Name, request!.CharacterName, StringComparison.OrdinalIgnoreCase)
             && string.Equals(observed.HomeWorld, request.HomeWorld, StringComparison.OrdinalIgnoreCase))
-            return result = new(OperationStatus.Succeeded, "IdentityObserved", $"Observed {observed.Name}@{observed.HomeWorld}.");
+        {
+            if (!request.HasDistinctDestination || string.Equals(observed.CurrentWorld, request.DestinationWorld, StringComparison.OrdinalIgnoreCase))
+                return result = new(OperationStatus.Succeeded, "IdentityObserved", $"Observed {observed.Name}@{observed.HomeWorld}" +
+                    (request.HasDistinctDestination ? $" on {observed.CurrentWorld}." : "."));
+            // The identity is the switch's proof; the world is not. An older Lifestream without travel on login, a
+            // Lifestream travel block, or a character that was already logged in all land here. Waiting would never
+            // end, so succeed with a distinct code and leave the remaining travel to the caller's world visit.
+            return result = new(OperationStatus.Succeeded, IdentityObservedOffDestinationCode,
+                $"Observed {observed.Name}@{observed.HomeWorld} on {(observed.CurrentWorld.Length == 0 ? "an unknown world" : observed.CurrentWorld)}, " +
+                $"not destination {request.DestinationWorld}; travel there separately.");
+        }
         if (submitted) return result = new(OperationStatus.Pending, "AwaitingIdentity", "Waiting for the exact logged-in identity.");
         if (CharacterSwitchPolicy.GetRefusal(observed) is { } reason)
         {
