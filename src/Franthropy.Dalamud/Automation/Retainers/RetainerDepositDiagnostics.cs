@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using System.Text;
 using Dalamud.Game.Chat;
 using Dalamud.Plugin.Services;
@@ -40,7 +39,7 @@ internal static class RetainerFirstStackDiagnostics
     {
         try
         {
-            if (Marshal.SizeOf<AgentRetainer>() <= AgentLatchFlagOffset)
+            if (sizeof(AgentRetainer) <= AgentLatchFlagOffset)
                 return "agentLatch=skipped(layout)";
             var module = AgentModule.Instance();
             var agent = module == null ? null : (byte*)module->GetAgentByInternalId(AgentId.Retainer);
