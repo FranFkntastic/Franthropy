@@ -30,6 +30,7 @@ public sealed class DalamudRetainerItemTransfer
     private readonly IFramework framework;
     private readonly IPluginLog log;
     private readonly IGameInventory? gameInventory;
+    private readonly IChatGui? chatGui;
     private RetainerItemCommandDelegate? retainerItemCommand;
 
     public DalamudRetainerItemTransfer(
@@ -37,13 +38,15 @@ public sealed class DalamudRetainerItemTransfer
         IGameGui gameGui,
         IFramework framework,
         IPluginLog log,
-        IGameInventory? gameInventory = null)
+        IGameInventory? gameInventory = null,
+        IChatGui? chatGui = null)
     {
         this.sigScanner = sigScanner;
         this.gameGui = gameGui;
         this.framework = framework;
         this.log = log;
         this.gameInventory = gameInventory;
+        this.chatGui = chatGui;
     }
 
     public async Task<RetainerDepositResult> DepositAsync(
@@ -57,7 +60,8 @@ public sealed class DalamudRetainerItemTransfer
             requested => SubmitQuantity(stack.ItemId, requested) is { } submitted
                 ? new RetainerDepositResult(submitted.Success, submitted.Transferred, submitted.Code, submitted.Message)
                 : throw new InvalidOperationException(),
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken,
+            chatGui).ConfigureAwait(false);
         return new(result.Success, result.Transferred, result.Code, result.Message);
     }
 
@@ -111,6 +115,9 @@ public sealed class DalamudRetainerItemTransfer
 
         var selection = RetainerInventoryCommandPolicy.Select(
             RetainerTransferDirection.Entrust, isCrystalContainer: false, stack.Quantity, transfer);
+        // First-ever items are the ones the game sometimes ignores silently. The snapshot is
+        // taken on this tick, both before and after the synchronous native call.
+        var firstStack = retainerBefore == 0 ? RetainerFirstStackDiagnostics.Snapshot() : null;
         try
         {
             retainerItemCommand(
@@ -119,6 +126,8 @@ public sealed class DalamudRetainerItemTransfer
                 stack.Container,
                 0,
                 selection.Command);
+            if (firstStack is not null)
+                firstStack = $"{firstStack}; postDispatch {RetainerFirstStackDiagnostics.Latch()}";
         }
         catch (Exception ex)
         {
@@ -135,7 +144,10 @@ public sealed class DalamudRetainerItemTransfer
             retainerBefore,
             selection.NeedsQuantityInput,
             "CommandSubmitted",
-            $"Dispatched {selection.Command} for item {stack.ItemId}.");
+            $"Dispatched {selection.Command} for item {stack.ItemId}.")
+        {
+            FirstStackDiagnostic = firstStack,
+        };
     }
 
     private unsafe RetainerDepositResult SubmitQuantity(uint itemId, int requested)
@@ -159,6 +171,12 @@ public sealed class DalamudRetainerItemTransfer
     private static int CountRetainer(uint itemId, bool isHighQuality) => DalamudRetainerInventory.OrdinaryItemContainers.Sum(
         type => DalamudInventoryStackScanner.CountLoadedItem(type, itemId, isHighQuality));
 
+    // Native return type is void. Disassembly of the resolved function (game build of
+    // 2026-11-10, rva 0xCB8490) shows every path jumping to one epilogue that never sets RAX.
+    // For Entrust (1) it calls the entrust worker and then UIGlobals.PlaySoundEffect(10), so RAX
+    // would hold only the sound helper's leftover. Capturing it would add noise, not evidence, so
+    // the delegate stays void. The worker's own result is discarded natively. Its visible side
+    // effect, the AgentRetainer move latch, is read by RetainerFirstStackDiagnostics.Latch.
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate void RetainerItemCommandDelegate(
         nint AgentRetainerItemCommandModule,

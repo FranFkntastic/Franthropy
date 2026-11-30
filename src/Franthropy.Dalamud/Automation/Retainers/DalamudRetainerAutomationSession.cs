@@ -197,7 +197,8 @@ public sealed class DalamudRetainerAutomationSession : IRetainerAutomationSessio
         IObjectTable objects,
         ITargetManager targets,
         ISigScanner sigScanner,
-        IGameInventory? gameInventory = null)
+        IGameInventory? gameInventory = null,
+        IChatGui? chatGui = null)
     {
         this.framework = framework;
         this.gameGui = gameGui;
@@ -205,7 +206,7 @@ public sealed class DalamudRetainerAutomationSession : IRetainerAutomationSessio
         this.log = log;
         bell = new(objects, targets, dataManager);
         crystals = new(sigScanner, gameGui, framework, log, gameInventory);
-        items = new(sigScanner, gameGui, framework, log, gameInventory);
+        items = new(sigScanner, gameGui, framework, log, gameInventory, chatGui);
         retrievals = new(sigScanner, gameGui, framework, log, gameInventory);
         renderedUi = new(gameGui);
     }
