@@ -10,6 +10,9 @@ namespace Franthropy.Dalamud.Automation.Retainers;
 internal sealed record RetainerDepositStart(bool Success, int Requested, int PlayerBefore, int RetainerBefore, bool NeedsQuantityInput, string Code, string Message)
 {
     public static RetainerDepositStart Fail(string code, string message) => new(false, 0, 0, 0, false, code, message);
+
+    /// <summary>Retainer page/sorter/agent-latch snapshot taken on the dispatch tick for first-ever items, else null.</summary>
+    public string? FirstStackDiagnostic { get; init; }
 }
 
 /// <summary>One dispatch, then read-only reconciliation shared by ordinary and crystal deposits.</summary>
@@ -76,10 +79,13 @@ internal static class RetainerDepositVerifier
 
     public static async Task<RetainerDepositResult> DepositAsync(
         DalamudInventoryStack stack, IFramework framework, IGameGui gui, IPluginLog log, IGameInventory? inventory,
-        Func<RetainerDepositStart> begin, Func<int, RetainerDepositResult> submit, CancellationToken token)
+        Func<RetainerDepositStart> begin, Func<int, RetainerDepositResult> submit, CancellationToken token,
+        IChatGui? chat = null)
     {
         using var mutation = inventory is null ? null : new RetainerRetrievalMutationTracker(inventory, stack.ItemId, stack.IsHighQuality);
         var elapsed = Stopwatch.StartNew();
+        // Owned for this verification only, including the late tail: disposed when this method returns.
+        using var messages = new RetainerDepositGameMessages(chat, elapsed);
         var buffered = new List<string>();
         var pending = await framework.RunOnTick(begin, cancellationToken: token).ConfigureAwait(false);
         if (!pending.Success || pending.Requested == 0)
@@ -117,6 +123,13 @@ internal static class RetainerDepositVerifier
         }
         string Evidence() => $"item={stack.ItemId} source={stack.Container}/{stack.SlotIndex} {MovementEvidence()}; budget={VerificationBudgetMs}ms settle={SettleBudgetMs}ms elapsed={elapsed.ElapsedMilliseconds}ms polls={polls}; player={pending.PlayerBefore}->{player} retainer={pending.RetainerBefore}->{retainer}; quantity expected={quantityExpected} seen={seen} submitted={submitted}; inventoryEvents={mutation?.Snapshot().ToString() ?? "unavailable"}; preconditions={available}; not retried";
         Trace($"DepositDispatch {Evidence()}");
+        var firstStack = pending.FirstStackDiagnostic is not null;
+        // Crystal deposits pass no chat service; keep their messages unchanged.
+        string GameMessages() => chat is null ? string.Empty : $"; {messages.Summary()}";
+        string FirstStackHeader(string phase) =>
+            $"{RetainerFirstStackDiagnostics.Prefix} phase={phase} item={stack.ItemId} hq={stack.IsHighQuality} source={stack.Container}/{stack.SlotIndex} quantity={stack.Quantity} retainerBefore={pending.RetainerBefore} elapsed={elapsed.ElapsedMilliseconds}ms";
+        if (firstStack)
+            Trace($"{FirstStackHeader("dispatch")}; {pending.FirstStackDiagnostic}");
         try
         {
             while (true)
@@ -136,7 +149,11 @@ internal static class RetainerDepositVerifier
                         Trace($"DepositObservation {Evidence()}");
                     }
                     if (RetainerDepositObservation.Matches(expected, pending.PlayerBefore, player, pending.RetainerBefore, retainer))
+                    {
+                        if (firstStack)
+                            log.Information("{DepositDiagnostic}", $"{FirstStackHeader("verified")}; {messages.Summary()}");
                         return new(true, expected, "TransferVerified", $"Deposit verified: {Evidence()}");
+                    }
                 }
                 else
                     lostSince ??= elapsed.ElapsedMilliseconds;
@@ -213,9 +230,14 @@ internal static class RetainerDepositVerifier
 
         async Task<RetainerDepositResult> Failure(string code, string? detail = null)
         {
-            var message = detail is null ? $"{code}: {Evidence()}. {refusal}" : $"{code}: {detail} {Evidence()}. {refusal}";
+            var message = detail is null ? $"{code}: {Evidence()}{GameMessages()}. {refusal}" : $"{code}: {detail} {Evidence()}{GameMessages()}. {refusal}";
             foreach (var entry in buffered) log.Warning("{DepositDiagnostic}", entry);
             log.Warning("{DepositFailure}", message);
+            if (firstStack)
+            {
+                var snapshot = await framework.RunOnTick(RetainerFirstStackDiagnostics.Snapshot, cancellationToken: token).ConfigureAwait(false);
+                log.Warning("{DepositDiagnostic}", $"{FirstStackHeader("verdict")} code={code}; {snapshot}");
+            }
             // A full retainer refuses before any quantity is entered: nothing can arrive late,
             // and callers try the next retainer, so do not stall them on the late tail.
             if (code == "NoCapacity")
@@ -232,6 +254,8 @@ internal static class RetainerDepositVerifier
                     // Exact equal-and-opposite movement after the window is a real, single
                     // transfer delayed by the server: report success, never redispatch.
                     var lateBy = elapsed.ElapsedMilliseconds - verdictAt;
+                    if (chat is not null)
+                        log.Warning("{DepositDiagnostic}", $"{RetainerFirstStackDiagnostics.Prefix} phase=lateTail item={stack.ItemId} code={code} outcome=TransferVerifiedLate retainerBefore={pending.RetainerBefore}; {messages.Summary()}");
                     log.Warning("DepositLateConfirmation item={Item} lateBy={Late}ms lateBudget={LateBudget}ms promoting {Code} to TransferVerifiedLate player={BeforePlayer}->{Player} retainer={BeforeRetainer}->{Retainer}",
                         stack.ItemId, lateBy, lateBudget, code, pending.PlayerBefore, counts.Player, pending.RetainerBefore, counts.Retainer);
                     return new(true, expected, "TransferVerifiedLate",
@@ -239,6 +263,8 @@ internal static class RetainerDepositVerifier
                 }
                 await framework.DelayTicks(1, token).ConfigureAwait(false);
             }
+            if (chat is not null)
+                log.Warning("{DepositDiagnostic}", $"{RetainerFirstStackDiagnostics.Prefix} phase=lateTail item={stack.ItemId} code={code} outcome=expired retainerBefore={pending.RetainerBefore}; {messages.Summary()}");
             log.Warning("Deposit late watch expired: item {Item} showed no exact movement within the {LateBudget} ms late budget; preserving {Code}.",
                 stack.ItemId, lateBudget, code);
             return new(false, 0, code, message);
