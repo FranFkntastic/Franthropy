@@ -22,6 +22,16 @@ internal static class RetainerDepositVerifier
     // A bounded diagnostic tail detects thresholds that are too short, never resends.
     // Server latency spikes can land an exact transfer seconds after the window.
     private const int LateObservationBudgetMs = 5_000;
+    // Accepted whole-stack entrusts verify in ~300-700 ms. A whole-stack entrust that has shown
+    // no count change, no inventory event and no popup by this point was never accepted by the
+    // game; the full window only delays the caller's untouched-slot retry.
+    private const int NotAcceptedThresholdMs = 1_500;
+    // Short tail for DepositNotAccepted only. It is kept rather than skipped so a dispatch that
+    // lands just past the threshold reports TransferVerifiedLate (late-arrival evidence for
+    // retuning the threshold) instead of an indeterminate failure. A longer wait buys nothing:
+    // the command moves one whole slot, so a later landing empties the slot and the caller's
+    // untouched-slot check refuses to redispatch.
+    private const int NotAcceptedLateObservationBudgetMs = 500;
     private const int MinimumPollsPerPhase = 10;
     // Agent/container visibility can flicker while the dialog opens.
     private const int PreconditionLossToleranceMs = 500;
@@ -161,6 +171,18 @@ internal static class RetainerDepositVerifier
                     }
                 }
 
+                // Never-accepted fast exit: whole-stack, popup-free item entrusts only. Quantity
+                // flows, crystals, partial movement, untracked inventory events and precondition
+                // loss keep the full window, settle and late tail below.
+                if (!settling && !changed && available && !seen && !submitted && !quantityExpected &&
+                    stack.Container != InventoryType.Crystals && pending.Requested >= stack.Quantity &&
+                    elapsed.ElapsedMilliseconds >= NotAcceptedThresholdMs && phasePolls >= MinimumPollsPerPhase &&
+                    mutation?.Snapshot() is { PlayerDelta: 0, RetainerDelta: 0, EventCount: 0 })
+                {
+                    return await Failure("DepositNotAccepted",
+                        $"No count change, inventory event or quantity popup {NotAcceptedThresholdMs}ms (NotAcceptedThresholdMs) after a whole-stack entrust; the game did not accept the dispatch.").ConfigureAwait(false);
+                }
+
                 if (phase.ElapsedMilliseconds >= (settling ? SettleBudgetMs : VerificationBudgetMs) && phasePolls >= MinimumPollsPerPhase)
                 {
                     if (!settling)
@@ -189,9 +211,9 @@ internal static class RetainerDepositVerifier
             throw;
         }
 
-        async Task<RetainerDepositResult> Failure(string code)
+        async Task<RetainerDepositResult> Failure(string code, string? detail = null)
         {
-            var message = $"{code}: {Evidence()}. {refusal}";
+            var message = detail is null ? $"{code}: {Evidence()}. {refusal}" : $"{code}: {detail} {Evidence()}. {refusal}";
             foreach (var entry in buffered) log.Warning("{DepositDiagnostic}", entry);
             log.Warning("{DepositFailure}", message);
             // A full retainer refuses before any quantity is entered: nothing can arrive late,
@@ -199,9 +221,10 @@ internal static class RetainerDepositVerifier
             if (code == "NoCapacity")
                 return new(false, 0, code, message);
             var verdictAt = elapsed.ElapsedMilliseconds;
+            var lateBudget = code == "DepositNotAccepted" ? NotAcceptedLateObservationBudgetMs : LateObservationBudgetMs;
             // This bounded tail is awaited so no unowned task outlives the operation or event subscription.
             var late = Stopwatch.StartNew();
-            while (late.ElapsedMilliseconds < LateObservationBudgetMs)
+            while (late.ElapsedMilliseconds < lateBudget)
             {
                 var observation = await framework.RunOnTick(() => Observe(stack), cancellationToken: token).ConfigureAwait(false);
                 if (observation is { } counts && RetainerDepositObservation.Matches(expected, pending.PlayerBefore, counts.Player, pending.RetainerBefore, counts.Retainer))
@@ -210,14 +233,14 @@ internal static class RetainerDepositVerifier
                     // transfer delayed by the server: report success, never redispatch.
                     var lateBy = elapsed.ElapsedMilliseconds - verdictAt;
                     log.Warning("DepositLateConfirmation item={Item} lateBy={Late}ms lateBudget={LateBudget}ms promoting {Code} to TransferVerifiedLate player={BeforePlayer}->{Player} retainer={BeforeRetainer}->{Retainer}",
-                        stack.ItemId, lateBy, LateObservationBudgetMs, code, pending.PlayerBefore, counts.Player, pending.RetainerBefore, counts.Retainer);
+                        stack.ItemId, lateBy, lateBudget, code, pending.PlayerBefore, counts.Player, pending.RetainerBefore, counts.Retainer);
                     return new(true, expected, "TransferVerifiedLate",
-                        $"Deposited {expected}x item {stack.ItemId}; arrived {lateBy:N0} ms after the verification window closed (late budget {LateObservationBudgetMs:N0} ms); original classification {message}");
+                        $"Deposited {expected}x item {stack.ItemId}; arrived {lateBy:N0} ms after the verification window closed (late budget {lateBudget:N0} ms); original classification {message}");
                 }
                 await framework.DelayTicks(1, token).ConfigureAwait(false);
             }
             log.Warning("Deposit late watch expired: item {Item} showed no exact movement within the {LateBudget} ms late budget; preserving {Code}.",
-                stack.ItemId, LateObservationBudgetMs, code);
+                stack.ItemId, lateBudget, code);
             return new(false, 0, code, message);
         }
     }
