@@ -170,22 +170,42 @@ public sealed class DalamudDestinationList
 
     public DalamudDestinationListStyle Style { get; }
 
-    /// <summary>Entry expansion by stable key.</summary>
+    /// <summary>Entry expansion by stable key. Changing it directly bypasses exception tracking; prefer the methods below.</summary>
     public DalamudExpandableRows Expansion { get; } = new(StringComparer.Ordinal);
 
     public bool IsExpanded(string key) => Expansion.IsExpanded(key);
 
-    public void SetExpanded(string key, bool expanded) => Expansion.SetExpanded(key, expanded);
+    /// <summary>
+    /// Sets the entry's expansion as the user's own choice: it counts as having seen the entry and any exception it has
+    /// now, so the entry opens on its own again only once it becomes an exception anew.
+    /// </summary>
+    public void SetExpanded(string key, bool expanded)
+    {
+        Acknowledge(key);
+        Expansion.SetExpanded(key, expanded);
+    }
 
-    /// <summary>Toggles the entry and returns its new state.</summary>
-    public bool Toggle(string key) => Expansion.Toggle(key);
+    /// <summary>Toggles the entry as the user's own choice (see <see cref="SetExpanded"/>) and returns its new state.</summary>
+    public bool Toggle(string key)
+    {
+        Acknowledge(key);
+        return Expansion.Toggle(key);
+    }
+
+    private void Acknowledge(string key)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(key);
+        seen.Add(key);
+        // Held as an exception until the next Observe says otherwise, so a current exception does not re-open it.
+        exceptions.Add(key);
+    }
 
     /// <summary>Expands or collapses every given entry, as an Expand all / Collapse all control does.</summary>
     public void SetAll(IEnumerable<string> keys, bool expanded)
     {
         ArgumentNullException.ThrowIfNull(keys);
         foreach (var key in keys)
-            Expansion.SetExpanded(key, expanded);
+            SetExpanded(key, expanded);
     }
 
     /// <summary>
@@ -246,7 +266,11 @@ public sealed class DalamudDestinationList
     {
         if (exception)
             PaintAccent();
-        return Expansion.DrawToggle(key);
+        var was = Expansion.IsExpanded(key);
+        var open = Expansion.DrawToggle(key);
+        if (open != was)
+            Acknowledge(key);
+        return open;
     }
 
     /// <summary>
@@ -267,7 +291,7 @@ public sealed class DalamudDestinationList
         var mouse = ImGui.GetMousePos();
         if (mouse.X >= right || mouse.Y < rowTop || mouse.Y >= rowTop + rowHeight)
             return false;
-        Expansion.Toggle(key);
+        Toggle(key);
         return true;
     }
 
