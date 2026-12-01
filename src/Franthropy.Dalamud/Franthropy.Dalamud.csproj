@@ -141,6 +141,7 @@
     <Compile Remove="UI\Windows\DalamudOwnedPopup.cs" />
     <Compile Remove="UI\Windows\DalamudRootConfirmationDialog.cs" />
     <Compile Remove="UI\Tables\DalamudSelectionBar.cs" />
+    <Compile Remove="UI\Tables\DalamudDestinationList.cs" />
     <Compile Remove="UI\Drawing\DalamudDrawListPrimitives.cs" />
     <Compile Remove="UI\Drawing\DalamudSegmentBar.cs" />
     <Compile Remove="Diagnostics\DalamudConditionTrustProbe.cs" />
