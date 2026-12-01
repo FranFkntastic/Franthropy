@@ -195,9 +195,11 @@ public sealed class DalamudDestinationList
     private void Acknowledge(string key)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
-        seen.Add(key);
-        // Held as an exception until the next Observe says otherwise, so a current exception does not re-open it.
-        exceptions.Add(key);
+        // An entry acknowledged before it was ever observed is held as a current exception until the next Observe says
+        // otherwise, so it does not re-open; an observed entry keeps its observed state, so a healthy one acknowledged
+        // now still opens when it later becomes an exception.
+        if (seen.Add(key))
+            exceptions.Add(key);
     }
 
     /// <summary>Expands or collapses every given entry, as an Expand all / Collapse all control does.</summary>
@@ -306,14 +308,26 @@ public sealed class DalamudDestinationList
     /// Draws destination rows into the current table, one table row each, the columns mapped onto consecutive table
     /// columns from <paramref name="firstColumn"/>.
     /// </summary>
+    /// <param name="entryKey">
+    /// The owning entry's stable key, scoping row IDs so rows whose keys are only unique within their entry do not
+    /// collide across expanded entries. Omit only when the caller already pushes an entry-unique ID scope.
+    /// </param>
     public void DrawRows<T>(
         IReadOnlyList<DalamudDestinationRow<T>> rows,
         IReadOnlyList<DalamudDestinationColumn<T>> columns,
         int firstColumn = 0,
-        DalamudDestinationRowsLayout layout = default)
+        DalamudDestinationRowsLayout layout = default,
+        string? entryKey = null)
     {
         ArgumentNullException.ThrowIfNull(rows);
         ArgumentNullException.ThrowIfNull(columns);
+        if (entryKey is not null)
+        {
+            ImGui.PushID(entryKey);
+            try { DrawRows(rows, columns, firstColumn, layout); }
+            finally { ImGui.PopID(); }
+            return;
+        }
         var sourceBand = false;
         foreach (var row in rows)
         {
