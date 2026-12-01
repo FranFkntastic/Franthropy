@@ -103,7 +103,7 @@ public sealed class DalamudContainerPicker
     /// outside the frame should be kept and passed on here on the next draw.
     /// </summary>
     /// <param name="group">Key of the group to show first.</param>
-    /// <param name="container">Key of the container to highlight first, within <paramref name="group"/>.</param>
+    /// <param name="container">Key of the container to highlight first; without a group, the group offering it is shown.</param>
     /// <param name="at">Screen position of the popup's top-left corner; the mouse position when null.</param>
     public void Open(string? group = null, string? container = null, Vector2? at = null)
     {
@@ -207,11 +207,23 @@ public sealed class DalamudContainerPicker
             var current = offered.FirstOrDefault(group => group.Key == groupKey);
             if (current is null)
             {
-                current = offered[0];
+                // Opened on a container without its group (or its group is gone): show the group that offers it.
+                current = containerKey is null
+                    ? null
+                    : offered.FirstOrDefault(group => group.Containers.Any(container => container.Key == containerKey));
+                if (current is null)
+                {
+                    current = offered[0];
+                    containerKey = null;
+                }
                 groupKey = current.Key;
-                containerKey = null;
             }
             var highlighted = current.Containers.FirstOrDefault(container => container.Key == containerKey) ?? current.Containers[0];
+
+            // An automation may highlight and add before the next frame redraws: add what is highlighted when it runs.
+            DalamudContainerChoice<T> Live() =>
+                offered.FirstOrDefault(group => group.Key == groupKey)?.Containers.FirstOrDefault(container => container.Key == containerKey)
+                ?? highlighted;
 
             void Pick(DalamudContainerChoice<T> container)
             {
@@ -230,7 +242,7 @@ public sealed class DalamudContainerPicker
             ImGui.EndChild();
             ImGui.SameLine();
             if (ImGui.BeginChild("##contents", new Vector2(ContentsWidth * scale, height)))
-                DrawContents(highlighted, addLabel, controls, Pick);
+                DrawContents(highlighted, addLabel, controls, Pick, Live);
             ImGui.EndChild();
             return true;
         }
@@ -311,10 +323,11 @@ public sealed class DalamudContainerPicker
                 if (showHas)
                 {
                     ImGui.TableNextColumn();
+                    var dim = ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled];
                     if (container.Has is > 0 and var has)
                         DalamudUiLayout.DrawRightAligned(has.ToString("N0"));
                     else
-                        DalamudUiLayout.DrawRightAligned("—", ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]);
+                        DalamudUiLayout.DrawRightAligned(container.Has is null ? "—" : "0", dim);
                 }
             }
         }
@@ -328,7 +341,8 @@ public sealed class DalamudContainerPicker
         DalamudContainerChoice<T> highlighted,
         string addLabel,
         DalamudContainerPickerControls<T>? controls,
-        Action<DalamudContainerChoice<T>> pick)
+        Action<DalamudContainerChoice<T>> pick,
+        Func<DalamudContainerChoice<T>> live)
     {
         var title = highlighted.Stacks is { } stacks
             ? $"{highlighted.Label} · {stacks:N0} stack{(stacks == 1 ? string.Empty : "s")}"
@@ -342,7 +356,7 @@ public sealed class DalamudContainerPicker
         ImGui.SameLine(Math.Max(ImGui.GetCursorPosX(), ImGui.GetContentRegionMax().X - button));
         if (ImGui.Button($"{addLabel}##add"))
             pick(highlighted);
-        controls?.Add?.Invoke(highlighted, () => pick(highlighted));
+        controls?.Add?.Invoke(highlighted, () => pick(live()));
         ImGui.Separator();
         if (!ImGui.BeginTable("##content-table", 2, ImGuiTableFlags.RowBg | ImGuiTableFlags.ScrollY))
             return;
