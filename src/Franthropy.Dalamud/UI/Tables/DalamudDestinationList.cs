@@ -166,13 +166,17 @@ public sealed class DalamudDestinationList
         Style = style ?? DalamudDestinationListStyle.Default;
     }
 
+    /// <summary>ImGui ID of the list.</summary>
     public string Id { get; }
 
+    /// <summary>The list's colours.</summary>
     public DalamudDestinationListStyle Style { get; }
 
     /// <summary>Entry expansion by stable key. Changing it directly bypasses exception tracking; prefer the methods below.</summary>
     public DalamudExpandableRows Expansion { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>Whether the entry is expanded.</summary>
+    /// <param name="key">The entry's stable key.</param>
     public bool IsExpanded(string key) => Expansion.IsExpanded(key);
 
     /// <summary>
@@ -297,6 +301,38 @@ public sealed class DalamudDestinationList
         return true;
     }
 
+    /// <summary>
+    /// An entry row's first cell up to its label: the lead (<see cref="DrawLead"/>), then the caller's selection target
+    /// drawn over the cell from its start (the expander keeps its clicks), then double-click toggling anywhere on the row
+    /// left of <paramref name="right"/> (<see cref="ToggleOnDoubleClick"/>). Leaves the cursor where the label starts,
+    /// frame-aligned.
+    /// </summary>
+    /// <param name="key">The entry's stable key.</param>
+    /// <param name="exception">Whether the entry needs the user: it carries the warning accent.</param>
+    /// <param name="right">Screen X past which a double-click belongs to the row's trailing controls.</param>
+    /// <param name="expander">Called right after the expander, while it is the last item, with whether the entry is
+    /// expanded; for tooltips and registrations.</param>
+    /// <param name="target">Draws the row's selection target and returns whether a double-click may pass through it
+    /// (usually: whether it is hovered).</param>
+    /// <returns>Whether the entry is expanded.</returns>
+    public bool DrawEntryCell(string key, bool exception, float right, Action<bool>? expander = null, Func<bool>? target = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(key);
+        var cell = ImGui.GetCursorPos();
+        var style = ImGui.GetStyle();
+        var rowTop = ImGui.GetCursorScreenPos().Y - style.CellPadding.Y;
+        var open = DrawLead(key, exception);
+        var leadHovered = ImGui.IsItemHovered();
+        expander?.Invoke(open);
+        ImGui.SetCursorPos(cell);
+        var passThrough = target?.Invoke() ?? false;
+        if (!leadHovered)
+            ToggleOnDoubleClick(key, rowTop, ImGui.GetFrameHeight() + (style.CellPadding.Y * 2f), right, passThrough);
+        ImGui.SetCursorPos(new Vector2(cell.X + LeadWidth(), cell.Y));
+        ImGui.AlignTextToFramePadding();
+        return open;
+    }
+
     /// <summary>Where an entry's label starts, past its expander; destination labels line up under it.</summary>
     public static float LeadWidth()
     {
@@ -308,6 +344,10 @@ public sealed class DalamudDestinationList
     /// Draws destination rows into the current table, one table row each, the columns mapped onto consecutive table
     /// columns from <paramref name="firstColumn"/>.
     /// </summary>
+    /// <param name="rows">The rows, in display order.</param>
+    /// <param name="columns">What each table column shows, in order.</param>
+    /// <param name="firstColumn">The table column the first of <paramref name="columns"/> draws into.</param>
+    /// <param name="layout">Indent and qualifier width of the first column.</param>
     /// <param name="entryKey">
     /// The owning entry's stable key, scoping row IDs so rows whose keys are only unique within their entry do not
     /// collide across expanded entries. Omit only when the caller already pushes an entry-unique ID scope.
@@ -362,6 +402,10 @@ public sealed class DalamudDestinationList
     /// <paramref name="footer"/> (chips, a suggested fix, an add control) under it. Call only while the entry is
     /// expanded, inside the parent table; the parent should use <see cref="DalamudNestedTableFlags.Parent"/>.
     /// </summary>
+    /// <param name="key">The owning entry's stable key.</param>
+    /// <param name="rows">The rows, in display order; none draws only the footer.</param>
+    /// <param name="columns">The nested table's columns, in order.</param>
+    /// <param name="footer">Drawn under the table, at the rows' indent.</param>
     public void DrawNested<T>(
         string key,
         IReadOnlyList<DalamudDestinationRow<T>> rows,
